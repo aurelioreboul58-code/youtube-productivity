@@ -1,3 +1,5 @@
+YouTube Productivity patch bundle v1.1.0.
+
 ## [2.4.0](https://github.com/MorpheApp/morphe-patches/compare/v2.3.0...v2.4.0) (2026-11-26)
 
 ### ✨ New Features
