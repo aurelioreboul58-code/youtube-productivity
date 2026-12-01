@@ -11,6 +11,7 @@ import android.content.Context;
 import android.util.AttributeSet;
 
 import app.morphe.extension.shared.settings.preference.BooleanSettingPreference;
+import app.morphe.extension.youtube.productivity.YouTubeProductivityPatch;
 import app.morphe.extension.youtube.settings.Settings;
 
 /** A switch that immediately and permanently locks the productivity guard when enabled. */
@@ -36,6 +37,7 @@ public final class PermanentProductivitySwitchPreference extends BooleanSettingP
             final boolean saved = super.persistBoolean(true);
             setChecked(true);
             setEnabled(false);
+            YouTubeProductivityPatch.onActivated();
             return saved;
         }
         return super.persistBoolean(false);
