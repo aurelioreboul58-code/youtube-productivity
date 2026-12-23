@@ -76,13 +76,12 @@ public final class YouTubeProductivityPatch {
         }
     }
 
-    /** Called at the main activity creation, after the app has a usable window. */
+    /** Called at the main activity creation, before AppCompat finishes window setup. */
     public static void initialize(Activity activity) {
         if (isGuardActive()) {
             synchronized (lock) {
                 loadStateForToday(ZonedDateTime.now(PARIS));
             }
-            refreshVisualState();
         }
         ProductivityUi.initialize(activity);
     }

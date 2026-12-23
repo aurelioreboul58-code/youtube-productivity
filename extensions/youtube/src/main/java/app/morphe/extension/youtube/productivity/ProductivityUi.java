@@ -15,6 +15,8 @@ import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.SurfaceView;
 import android.view.TextureView;
@@ -32,7 +34,9 @@ import app.morphe.extension.youtube.shared.PlayerType;
 
 /** Applies gradual desaturation, audio-only video veil, and dismissible inter-video countdowns. */
 final class ProductivityUi implements Application.ActivityLifecycleCallbacks {
+    private static final Handler main = new Handler(Looper.getMainLooper());
     private static WeakReference<Activity> current = new WeakReference<>(null);
+    private static volatile boolean resumed;
     private static boolean initialized;
     private static volatile int saturationPercent = 100;
     private static volatile int delayRemainingSeconds;
@@ -47,13 +51,15 @@ final class ProductivityUi implements Application.ActivityLifecycleCallbacks {
     }
 
     static void initialize(Activity activity) {
+        if (activity == null) return;
         current = new WeakReference<>(activity);
         if (!initialized) {
             initialized = true;
             activity.getApplication().registerActivityLifecycleCallbacks(new ProductivityUi());
             PlayerType.getOnChange().addObserver(type -> refresh());
         }
-        refresh();
+        // Do not touch the window or DecorView here: initialize() runs at index 0 of
+        // MainActivity.onCreate(), before AppCompat requests window features.
     }
 
     static void update(float saturation, int delaySeconds, boolean audioOnly) {
@@ -64,9 +70,13 @@ final class ProductivityUi implements Application.ActivityLifecycleCallbacks {
     }
 
     static void refresh() {
+        if (!resumed) return;
         final Activity activity = current.get();
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-        activity.runOnUiThread(() -> applyTo(activity));
+        main.post(() -> {
+            if (!resumed || current.get() != activity) return;
+            applyTo(activity);
+        });
     }
 
     private static void applyTo(Activity activity) {
@@ -250,6 +260,7 @@ final class ProductivityUi implements Application.ActivityLifecycleCallbacks {
     @Override
     public void onActivityResumed(Activity activity) {
         current = new WeakReference<>(activity);
+        resumed = true;
         YouTubeProductivityPatch.appVisibilityChanged(true);
         applyTo(activity);
     }
@@ -257,6 +268,7 @@ final class ProductivityUi implements Application.ActivityLifecycleCallbacks {
     @Override
     public void onActivityPaused(Activity activity) {
         if (current.get() == activity) {
+            resumed = false;
             YouTubeProductivityPatch.appVisibilityChanged(false);
         }
     }
@@ -268,6 +280,7 @@ final class ProductivityUi implements Application.ActivityLifecycleCallbacks {
     @Override
     public void onActivityDestroyed(Activity activity) {
         if (current.get() == activity) {
+            resumed = false;
             current.clear();
             delayOverlay.clear();
             delayLabel.clear();
