@@ -17,10 +17,10 @@ Second \"item\" text"</string>
 <resources>
     <!-- video.productivity.youtubeProductivityPatch -->
     <string name="morphe_youtube_productivity_guard_title">Activate permanent productivity guard</string>
-    <string name="morphe_youtube_productivity_guard_summary">Irreversibly blocks YouTube until a current phone-off report unlocks viewing time. Only uninstalling YouTube clears this choice.</string>
-    <string name="morphe_youtube_productivity_quota_required">Import today’s phone-off report to unlock YouTube</string>
-    <string name="morphe_youtube_productivity_five_minutes">Five minutes of YouTube viewing time remain</string>
-    <string name="morphe_youtube_productivity_quota_finished">The YouTube viewing quota is finished</string>
+    <string name="morphe_youtube_productivity_guard_summary">Irreversibly enables gradual desaturation, video delays, audio-only mode (30m weekdays / 90m weekends), and browse-only playback cutoff (60m / 120m and 23:00–07:00). Only uninstalling YouTube clears this choice.</string>
+    <string name="morphe_youtube_productivity_overnight_blocked">Overnight quiet hours (23:00–07:00): playback disabled, browsing remains open</string>
+    <string name="morphe_youtube_productivity_daily_limit_reached">Daily YouTube playback limit reached: browsing remains open</string>
+    <string name="morphe_youtube_productivity_audio_only_active">YouTube audio-only mode is now active</string>
 
     <!-- misc.settings.settingsPatch -->
 

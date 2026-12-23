@@ -18,10 +18,10 @@ Second \"item\" text"</string>
 <resources>
   <!-- video.productivity.youtubeProductivityPatch -->
   <string name="morphe_youtube_productivity_guard_title">Activer le garde-fou de productivité permanent</string>
-  <string name="morphe_youtube_productivity_guard_summary">Bloque définitivement YouTube jusqu’à l’import d’un rapport d’extinction du téléphone daté d’aujourd’hui. Seule la désinstallation de YouTube annule ce choix.</string>
-  <string name="morphe_youtube_productivity_quota_required">Importe le rapport d’extinction d’aujourd’hui pour débloquer YouTube</string>
-  <string name="morphe_youtube_productivity_five_minutes">Il reste cinq minutes de visionnage YouTube</string>
-  <string name="morphe_youtube_productivity_quota_finished">Le quota de visionnage YouTube est terminé</string>
+  <string name="morphe_youtube_productivity_guard_summary">Active définitivement la désaturation progressive, les délais entre vidéos, le mode audio uniquement (30 min semaine / 90 min week-end) et l’arrêt de lecture (60 min / 120 min et 23h–7h) en laissant la navigation libre. Seule la désinstallation de YouTube annule ce choix.</string>
+  <string name="morphe_youtube_productivity_overnight_blocked">Pause nocturne (23h–7h) : lecture désactivée, navigation libre</string>
+  <string name="morphe_youtube_productivity_daily_limit_reached">Limite quotidienne YouTube atteinte : lecture désactivée, navigation libre</string>
+  <string name="morphe_youtube_productivity_audio_only_active">Mode audio uniquement activé sur YouTube</string>
 
   <!-- misc.settings.settingsPatch -->
   <!-- In languages where "About" is ambiguous, translate this as "About Morphe" (i.e., About this app). -->

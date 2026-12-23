@@ -12,41 +12,53 @@ import static app.morphe.extension.shared.StringRef.str;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 
-import java.time.LocalDate;
 import java.time.ZoneId;
-import java.util.HashSet;
+import java.time.ZonedDateTime;
 import java.util.List;
-import java.util.Set;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.settings.Setting;
 import app.morphe.extension.youtube.patches.LoadVideoPatch;
 import app.morphe.extension.youtube.settings.Settings;
+import app.morphe.extension.youtube.shared.PlayerType;
 
-/** Runtime hooks for a permanent viewing quota earned through phone-off periods. */
+/** Permanent YouTube productivity guard with gradual desaturation, delays, audio-only and browse-only cutoff. */
 @SuppressWarnings("unused")
 public final class YouTubeProductivityPatch {
     private static final String PREFERENCES = "morphe_youtube_productivity";
-    private static final String KEY_DAY = "quota_day";
-    private static final String KEY_REMAINING_MS = "quota_remaining_ms";
-    private static final String KEY_GRANTED_PERIODS = "quota_granted_periods";
-    private static final String KEY_WARNING_SENT = "quota_warning_sent";
+    private static final String KEY_DAY = "watched_day";
+    private static final String KEY_WATCHED_MS = "watched_ms";
+    private static final String KEY_AUDIO_ANNOUNCED = "audio_only_announced";
     private static final ZoneId PARIS = ZoneId.of("Europe/Paris");
-    private static final long FIVE_MINUTES_MS = 5L * 60L * 1_000L;
     private static final long MAX_TICK_ELAPSED_MS = 2_000L;
+    private static final long DELAY_TICK_MS = 500L;
+    private static final long SNACKBAR_COOLDOWN_MS = 10_000L;
 
     private static final Object lock = new Object();
-    private static String quotaDay = "";
-    private static long remainingMs;
-    private static Set<String> grantedPeriods = new HashSet<>();
-    private static boolean warningSent;
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    private static String watchedDay = "";
+    private static long watchedMs;
+    private static boolean audioOnlyAnnounced;
     private static boolean playerIsPlaying;
     private static boolean appVisible;
-    private static long lastPlaybackTickElapsedMs = -1;
+    private static long lastPlaybackTickElapsedMs = -1L;
+    private static String approvedVideoId = "";
+    private static String pendingVideoId = "";
+    private static long delayUntilElapsedMs;
     private static boolean dismissRequested;
+    private static long lastBlockSnackbarElapsedMs;
+
+    private static final Runnable delayTicker = new Runnable() {
+        @Override
+        public void run() {
+            onDelayTick();
+        }
+    };
 
     private YouTubeProductivityPatch() {
     }
@@ -66,121 +78,281 @@ public final class YouTubeProductivityPatch {
 
     /** Called at the main activity creation, after the app has a usable window. */
     public static void initialize(Activity activity) {
-        if (isEnabled()) {
+        if (isGuardActive()) {
             synchronized (lock) {
-                loadStateForToday();
+                loadStateForToday(ZonedDateTime.now(PARIS));
             }
+            refreshVisualState();
         }
-        ProductivityWall.initialize(activity);
+        ProductivityUi.initialize(activity);
     }
 
-    /** Refreshes the already attached wall immediately after the irreversible setting is enabled. */
+    /** Refreshes the guard immediately after the irreversible setting is enabled. */
     public static void onActivated() {
-        ProductivityWall.refresh();
+        synchronized (lock) {
+            loadStateForToday(ZonedDateTime.now(PARIS));
+        }
+        refreshVisualState();
     }
 
-    /** Paused/background playback is deliberately free: only visible viewing time is charged. */
+    /** Background playback is deliberately uncharged: only foreground playback counts. */
     static void appVisibilityChanged(boolean visible) {
         synchronized (lock) {
             appVisible = visible;
-            lastPlaybackTickElapsedMs = -1;
+            lastPlaybackTickElapsedMs = -1L;
+        }
+        if (visible && isGuardActive()) {
+            refreshVisualState();
         }
     }
 
-    /** Called by the import activity after the shared YouTube registry has accepted a period. */
-    public static boolean grantQuota(String periodId, long creditMillis) {
-        if (periodId == null || periodId.isEmpty() || creditMillis <= 0 || !isEnabled()) return false;
-        synchronized (lock) {
-            loadStateForToday();
-            if (!grantedPeriods.add(periodId)) return false;
-            remainingMs = Math.max(0, remainingMs) + creditMillis;
-            if (remainingMs > FIVE_MINUTES_MS) warningSent = false;
-            saveState(true);
-        }
-        ProductivityWall.refresh();
+    static boolean isGuardActive() {
+        if (!Settings.YOUTUBE_PRODUCTIVITY_LOCKED.get()) return false;
+        if (!Settings.YOUTUBE_PRODUCTIVITY_GUARD.get()) Settings.YOUTUBE_PRODUCTIVITY_GUARD.save(true);
         return true;
     }
 
-    static boolean hasRemainingQuota() {
-        if (!isEnabled()) return true;
+    static void cancelDelay() {
         synchronized (lock) {
-            loadStateForToday();
-            return remainingMs > 0;
+            delayUntilElapsedMs = 0L;
+            pendingVideoId = "";
+            playerIsPlaying = false;
+            lastPlaybackTickElapsedMs = -1L;
+        }
+        main.removeCallbacks(delayTicker);
+        refreshVisualState();
+        requestDismissPlayer();
+    }
+
+    /** Video ID hook: starts the inter-video countdown when opening a new video. */
+    public static void onVideoIdChanged(String videoId) {
+        if (!isGuardActive() || videoId == null || videoId.isEmpty()) return;
+        YouTubeViewingPolicy.Decision decision;
+        int delaySeconds = 0;
+        synchronized (lock) {
+            final ZonedDateTime parisNow = ZonedDateTime.now(PARIS);
+            loadStateForToday(parisNow);
+            decision = YouTubeViewingPolicy.evaluate(parisNow, watchedMs);
+            if (decision.stage.isBlocked()) {
+                delayUntilElapsedMs = 0L;
+                pendingVideoId = "";
+                playerIsPlaying = false;
+                lastPlaybackTickElapsedMs = -1L;
+            } else if (decision.interVideoDelaySeconds > 0 && !videoId.equals(approvedVideoId)) {
+                final long now = SystemClock.elapsedRealtime();
+                if (videoId.equals(pendingVideoId) && delayUntilElapsedMs > now) {
+                    delaySeconds = (int) Math.ceil((delayUntilElapsedMs - now) / 1_000.0);
+                } else {
+                    pendingVideoId = videoId;
+                    delaySeconds = decision.interVideoDelaySeconds;
+                    delayUntilElapsedMs = now + delaySeconds * 1_000L;
+                }
+                playerIsPlaying = false;
+                lastPlaybackTickElapsedMs = -1L;
+            } else {
+                approvedVideoId = videoId;
+                pendingVideoId = "";
+                delayUntilElapsedMs = 0L;
+            }
+        }
+        if (decision.stage.isBlocked()) {
+            main.removeCallbacks(delayTicker);
+            ProductivityUi.update(decision.saturation, 0, false);
+            announceBlock(decision.stage);
+            requestDismissPlayer();
+        } else if (delaySeconds > 0) {
+            ProductivityUi.update(decision.saturation, delaySeconds, false);
+            scheduleDelayTick();
+        } else {
+            main.removeCallbacks(delayTicker);
+            ProductivityUi.update(decision.saturation, 0, decision.stage == YouTubeViewingPolicy.Stage.AUDIO_ONLY);
         }
     }
 
     /** Called before the player enters VIDEO_PLAYING. */
     public static boolean shouldBlockPlayerStatus(Enum<?> status) {
         try {
-            if (!isEnabled() || status == null || !"VIDEO_PLAYING".equals(status.name())) return false;
+            if (!isGuardActive() || status == null || !"VIDEO_PLAYING".equals(status.name())) return false;
+            final long now = SystemClock.elapsedRealtime();
+            YouTubeViewingPolicy.Decision decision;
+            int remainingDelaySeconds = 0;
             synchronized (lock) {
-                loadStateForToday();
-                if (remainingMs > 0) return false;
-                playerIsPlaying = false;
-                lastPlaybackTickElapsedMs = -1;
+                final ZonedDateTime parisNow = ZonedDateTime.now(PARIS);
+                loadStateForToday(parisNow);
+                decision = YouTubeViewingPolicy.evaluate(parisNow, watchedMs);
+                if (decision.stage.isBlocked()) {
+                    delayUntilElapsedMs = 0L;
+                    pendingVideoId = "";
+                    playerIsPlaying = false;
+                    lastPlaybackTickElapsedMs = -1L;
+                } else if (delayUntilElapsedMs > 0L) {
+                    final long remainingMs = delayUntilElapsedMs - now;
+                    if (remainingMs > 0L) {
+                        remainingDelaySeconds = (int) Math.ceil(remainingMs / 1_000.0);
+                        playerIsPlaying = false;
+                        lastPlaybackTickElapsedMs = -1L;
+                    } else {
+                        approvedVideoId = pendingVideoId;
+                        pendingVideoId = "";
+                        delayUntilElapsedMs = 0L;
+                    }
+                }
             }
-            ProductivityWall.refresh();
-            Utils.showSnackbarLong(str("morphe_youtube_productivity_quota_required"));
-            requestDismissPlayer();
-            return true;
+            if (decision.stage.isBlocked()) {
+                main.removeCallbacks(delayTicker);
+                ProductivityUi.update(decision.saturation, 0, false);
+                announceBlock(decision.stage);
+                requestDismissPlayer();
+                return true;
+            }
+            if (remainingDelaySeconds > 0) {
+                ProductivityUi.update(decision.saturation, remainingDelaySeconds, false);
+                scheduleDelayTick();
+                return true;
+            }
+            return false;
         } catch (Exception error) {
-            Logger.printException(() -> "YouTube productivity quota check failed", error);
-            // A failed guard must not make YouTube unusable.
+            Logger.printException(() -> "YouTube productivity check failed", error);
             return false;
         }
     }
 
     /** Player state callback. Paused time is never charged. */
     public static void playerStatusChanged(Enum<?> status) {
-        if (!isEnabled()) return;
+        if (!isGuardActive()) return;
         synchronized (lock) {
             playerIsPlaying = status != null && "VIDEO_PLAYING".equals(status.name());
-            lastPlaybackTickElapsedMs = -1;
+            lastPlaybackTickElapsedMs = -1L;
         }
+        refreshVisualState();
     }
 
     /** Player heartbeat. Only foreground playback is charged. */
     public static void videoTimeChanged(long ignoredVideoPositionMs) {
-        if (!isEnabled()) return;
-        boolean exhausted = false;
-        boolean warn = false;
+        if (!isGuardActive()) return;
+        YouTubeViewingPolicy.Decision decision;
+        boolean announceAudio = false;
+        boolean blockedNow = false;
         synchronized (lock) {
-            loadStateForToday();
-            if (!playerIsPlaying || !appVisible) {
-                lastPlaybackTickElapsedMs = -1;
-                return;
-            }
-            final long now = SystemClock.elapsedRealtime();
-            if (lastPlaybackTickElapsedMs >= 0) {
-                final long elapsed = Math.min(MAX_TICK_ELAPSED_MS,
-                        Math.max(0, now - lastPlaybackTickElapsedMs));
-                if (elapsed > 0) {
-                    remainingMs = Math.max(0, remainingMs - elapsed);
-                    if (remainingMs == 0) {
-                        exhausted = true;
-                        playerIsPlaying = false;
-                    } else if (remainingMs <= FIVE_MINUTES_MS && !warningSent) {
-                        warningSent = true;
-                        warn = true;
+            final ZonedDateTime parisNow = ZonedDateTime.now(PARIS);
+            loadStateForToday(parisNow);
+            if (playerIsPlaying && appVisible && delayUntilElapsedMs == 0L) {
+                final long now = SystemClock.elapsedRealtime();
+                if (lastPlaybackTickElapsedMs >= 0L) {
+                    final long elapsed = Math.min(MAX_TICK_ELAPSED_MS,
+                            Math.max(0L, now - lastPlaybackTickElapsedMs));
+                    if (elapsed > 0L) {
+                        watchedMs += elapsed;
+                        saveState(false);
                     }
-                    saveState(false);
+                }
+                lastPlaybackTickElapsedMs = now;
+            } else {
+                lastPlaybackTickElapsedMs = -1L;
+            }
+            decision = YouTubeViewingPolicy.evaluate(parisNow, watchedMs);
+            if (decision.stage.isBlocked()) {
+                blockedNow = true;
+                playerIsPlaying = false;
+                lastPlaybackTickElapsedMs = -1L;
+                delayUntilElapsedMs = 0L;
+                pendingVideoId = "";
+            } else if (decision.stage == YouTubeViewingPolicy.Stage.AUDIO_ONLY && !audioOnlyAnnounced) {
+                audioOnlyAnnounced = true;
+                announceAudio = true;
+                saveState(false);
+            }
+        }
+        if (blockedNow) {
+            main.removeCallbacks(delayTicker);
+            ProductivityUi.update(decision.saturation, 0, false);
+            announceBlock(decision.stage);
+            requestDismissPlayer();
+            return;
+        }
+        if (announceAudio) {
+            Utils.showSnackbarLong(str("morphe_youtube_productivity_audio_only_active"));
+        }
+        ProductivityUi.update(decision.saturation, 0, decision.stage == YouTubeViewingPolicy.Stage.AUDIO_ONLY);
+    }
+
+    private static void onDelayTick() {
+        if (!isGuardActive()) return;
+        final long now = SystemClock.elapsedRealtime();
+        YouTubeViewingPolicy.Decision decision;
+        int remainingSeconds = 0;
+        boolean finished = false;
+        synchronized (lock) {
+            final ZonedDateTime parisNow = ZonedDateTime.now(PARIS);
+            loadStateForToday(parisNow);
+            decision = YouTubeViewingPolicy.evaluate(parisNow, watchedMs);
+            if (decision.stage.isBlocked()) {
+                delayUntilElapsedMs = 0L;
+                pendingVideoId = "";
+                playerIsPlaying = false;
+            } else if (delayUntilElapsedMs > 0L) {
+                final long remainingMs = delayUntilElapsedMs - now;
+                if (remainingMs > 0L) {
+                    remainingSeconds = (int) Math.ceil(remainingMs / 1_000.0);
+                } else {
+                    approvedVideoId = pendingVideoId;
+                    pendingVideoId = "";
+                    delayUntilElapsedMs = 0L;
+                    finished = true;
                 }
             }
-            lastPlaybackTickElapsedMs = now;
         }
-        if (warn) Utils.showSnackbarLong(str("morphe_youtube_productivity_five_minutes"));
-        if (exhausted) {
-            ProductivityWall.refresh();
-            Utils.showSnackbarLong(str("morphe_youtube_productivity_quota_finished"));
+        if (decision.stage.isBlocked()) {
+            ProductivityUi.update(decision.saturation, 0, false);
+            announceBlock(decision.stage);
             requestDismissPlayer();
+            return;
+        }
+        if (remainingSeconds > 0) {
+            ProductivityUi.update(decision.saturation, remainingSeconds, false);
+            scheduleDelayTick();
+            return;
+        }
+        ProductivityUi.update(decision.saturation, 0, decision.stage == YouTubeViewingPolicy.Stage.AUDIO_ONLY);
+        if (finished && !PlayerType.getCurrent().isNoneOrHidden() && LoadVideoPatch.isPlayerInterfaceAvailable()) {
+            LoadVideoPatch.initializeReloadVideo();
         }
     }
 
-    private static boolean isEnabled() {
-        if (!Settings.YOUTUBE_PRODUCTIVITY_LOCKED.get()) return false;
-        // Preserve the one-way activation even if an old cached settings screen tries to turn it off.
-        if (!Settings.YOUTUBE_PRODUCTIVITY_GUARD.get()) Settings.YOUTUBE_PRODUCTIVITY_GUARD.save(true);
-        return true;
+    private static void scheduleDelayTick() {
+        main.removeCallbacks(delayTicker);
+        main.postDelayed(delayTicker, DELAY_TICK_MS);
+    }
+
+    private static void refreshVisualState() {
+        YouTubeViewingPolicy.Decision decision;
+        int remainingSeconds = 0;
+        synchronized (lock) {
+            final ZonedDateTime parisNow = ZonedDateTime.now(PARIS);
+            loadStateForToday(parisNow);
+            decision = YouTubeViewingPolicy.evaluate(parisNow, watchedMs);
+            if (delayUntilElapsedMs > 0L) {
+                final long remainingMs = delayUntilElapsedMs - SystemClock.elapsedRealtime();
+                remainingSeconds = remainingMs > 0L ? (int) Math.ceil(remainingMs / 1_000.0) : 0;
+            }
+        }
+        ProductivityUi.update(
+                decision.saturation,
+                remainingSeconds,
+                decision.stage == YouTubeViewingPolicy.Stage.AUDIO_ONLY && remainingSeconds == 0
+        );
+    }
+
+    private static void announceBlock(YouTubeViewingPolicy.Stage stage) {
+        final long now = SystemClock.elapsedRealtime();
+        synchronized (lock) {
+            if (now - lastBlockSnackbarElapsedMs < SNACKBAR_COOLDOWN_MS) return;
+            lastBlockSnackbarElapsedMs = now;
+        }
+        final String key = stage == YouTubeViewingPolicy.Stage.BLOCKED_OVERNIGHT
+                ? "morphe_youtube_productivity_overnight_blocked"
+                : "morphe_youtube_productivity_daily_limit_reached";
+        Utils.showSnackbarLong(str(key));
     }
 
     private static void requestDismissPlayer() {
@@ -201,19 +373,19 @@ public final class YouTubeProductivityPatch {
         }, 50);
     }
 
-    private static void loadStateForToday() {
-        final String today = LocalDate.now(PARIS).toString();
-        if (today.equals(quotaDay)) return;
-        quotaDay = today;
-        remainingMs = 0;
-        warningSent = false;
-        grantedPeriods = new HashSet<>();
+    private static void loadStateForToday(ZonedDateTime parisNow) {
+        final String today = parisNow.toLocalDate().toString();
+        if (today.equals(watchedDay)) return;
+        watchedDay = today;
+        watchedMs = 0L;
+        audioOnlyAnnounced = false;
+        approvedVideoId = "";
+        pendingVideoId = "";
+        delayUntilElapsedMs = 0L;
         final SharedPreferences preferences = preferences();
         if (preferences != null && today.equals(preferences.getString(KEY_DAY, ""))) {
-            remainingMs = Math.max(0, preferences.getLong(KEY_REMAINING_MS, 0));
-            final Set<String> stored = preferences.getStringSet(KEY_GRANTED_PERIODS, Set.of());
-            grantedPeriods = stored == null ? new HashSet<>() : new HashSet<>(stored);
-            warningSent = preferences.getBoolean(KEY_WARNING_SENT, false);
+            watchedMs = Math.max(0L, preferences.getLong(KEY_WATCHED_MS, 0L));
+            audioOnlyAnnounced = preferences.getBoolean(KEY_AUDIO_ANNOUNCED, false);
         } else {
             saveState(true);
         }
@@ -223,10 +395,9 @@ public final class YouTubeProductivityPatch {
         final SharedPreferences preferences = preferences();
         if (preferences == null) return;
         final SharedPreferences.Editor editor = preferences.edit()
-                .putString(KEY_DAY, quotaDay)
-                .putLong(KEY_REMAINING_MS, remainingMs)
-                .putStringSet(KEY_GRANTED_PERIODS, new HashSet<>(grantedPeriods))
-                .putBoolean(KEY_WARNING_SENT, warningSent);
+                .putString(KEY_DAY, watchedDay)
+                .putLong(KEY_WATCHED_MS, watchedMs)
+                .putBoolean(KEY_AUDIO_ANNOUNCED, audioOnlyAnnounced);
         if (synchronous) editor.commit();
         else editor.apply();
     }
