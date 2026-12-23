@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "patches": [
     {
       "name": "A-B loop",
@@ -13591,7 +13591,7 @@
     },
     {
       "name": "Permanent YouTube productivity guard",
-      "description": "Permanently unlocks YouTube viewing time only after a verified phone-off period.",
+      "description": "Adds a permanent weekday/weekend productivity guard with gradual desaturation, video delays, audio-only mode and overnight playback cutoff.",
       "default": true,
       "category": null,
       "compatiblePackages": [
