@@ -1,3 +1,5 @@
+YouTube Productivity patch bundle v1.3.1.
+
 YouTube Productivity patch bundle v1.3.0.
 
 YouTube Productivity patch bundle v1.2.1.
