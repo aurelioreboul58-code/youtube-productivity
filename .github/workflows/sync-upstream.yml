@@ -2,7 +2,7 @@ name: Sync official Morphe patches
 
 on:
   schedule:
-    - cron: '23 */6 * * *'
+    - cron: '23 4 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -35,16 +35,23 @@ jobs:
           fi
 
       - name: Merge the official update
+        id: merge
         if: steps.upstream.outputs.changed == 'true'
         run: |
           git config user.name 'YouTube Productivity sync'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git merge --no-ff upstream/main -m 'chore: Sync official Morphe patches'
-          git commit --allow-empty -m 'build(Needs bump): synchronize official Morphe patches'
-          git push origin HEAD:main
+          if git merge --no-ff upstream/main -m 'chore: Sync official Morphe patches'; then
+            git commit --allow-empty -m 'build(Needs bump): synchronize official Morphe patches'
+            git push origin HEAD:main
+            echo 'merged=true' >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort || true
+            echo '::notice::Upstream Morphe patches have conflicts that require a manual sync; skipping automatic merge.'
+            echo 'merged=false' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish the refreshed patch source
-        if: steps.upstream.outputs.changed == 'true'
+        if: steps.merge.outputs.merged == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main
